@@ -23,6 +23,7 @@ local Sidebar = {}
 ---@field flats outline.FlatSymbol[]
 ---@field hovered outline.FlatSymbol[]
 ---@field original_cursor string
+---@field origina_cursor_highlight
 ---@field code outline.SidebarCodeState
 ---@field augroup integer
 ---@field provider outline.Provider?
@@ -78,9 +79,7 @@ function Sidebar:initial_setup(opts)
 
   -- clear state when buffer is closed
   vim.api.nvim_buf_attach(self.view.buf, false, {
-    on_detach = function(_, _)
-      self:reset_state()
-    end,
+    on_detach = function(_, _) self:reset_state() end,
   })
 
   self:setup_keymaps()
@@ -180,16 +179,12 @@ function Sidebar:setup_buffer_autocmd()
   if cfg.o.preview_window.auto_preview then
     vim.api.nvim_create_autocmd('CursorMoved', {
       buffer = 0,
-      callback = function()
-        self.preview:show()
-      end,
+      callback = function() self.preview:show() end,
     })
   else
     vim.api.nvim_create_autocmd('CursorMoved', {
       buffer = 0,
-      callback = function()
-        self.preview:close()
-      end,
+      callback = function() self.preview:close() end,
     })
   end
   if cfg.o.outline_window.auto_jump then
@@ -209,15 +204,11 @@ function Sidebar:setup_buffer_autocmd()
     self:update_cursor_style()
     vim.api.nvim_create_autocmd('BufEnter', {
       buffer = 0,
-      callback = function()
-        self:update_cursor_style()
-      end,
+      callback = function() self:update_cursor_style() end,
     })
     vim.api.nvim_create_autocmd('BufLeave', {
       buffer = 0,
-      callback = function()
-        self:reset_cursor_style()
-      end,
+      callback = function() self:reset_cursor_style() end,
     })
   end
 end
@@ -233,12 +224,41 @@ function Sidebar:setup_attached_buffer_autocmd()
       vim.api.nvim_create_autocmd(events.follow, {
         group = self.augroup,
         buffer = code_buf,
-        callback = function()
-          self:_highlight_current_item(code_win, cfg.o.outline_items.auto_set_cursor)
-        end,
+        callback = function() self:_highlight_current_item(code_win, cfg.o.outline_items.auto_set_cursor) end,
       })
     end
   end
+end
+
+local function filter_highlight_fields(hl)
+  local allowed_keys = {
+    'fg',
+    'bg',
+    'sp',
+    'bold',
+    'standout',
+    'underline',
+    'undercurl',
+    'underdouble',
+    'underdotted',
+    'underdashed',
+    'strikethrough',
+    'italic',
+    'reverse',
+    'nocombine',
+    'link',
+    'default',
+    'ctermfg',
+    'ctermbg',
+    'blend',
+  }
+  local filtered = {}
+  for _, key in ipairs(allowed_keys) do
+    if hl[key] ~= nil then
+      filtered[key] = hl[key]
+    end
+  end
+  return filtered
 end
 
 ---Set hide_cursor depending on whether cursorline is 'focus_in_outline'
@@ -256,8 +276,16 @@ function Sidebar:update_cursor_style()
   -- Set cursor color to CursorLine in normal mode
   if hide_cursor then
     -- local cur = vim.o.guicursor:match('n.-:(.-)[-,]')
-    local cur = vim.o.guicursor:match('n.-:([^,]+)')
-    vim.opt.guicursor:append('n:' .. cur .. '-Cursorline')
+    local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = 'Cursor' })
+    if not ok then
+      vim.notify('Failed to get Cursor highlight', vim.log.levels.ERROR)
+      return
+    end
+    self.original_cursor_highlight = filter_highlight_fields(hl)
+
+    -- Apply transparent background and blending
+
+    vim.api.nvim_set_hl(0, 'Cursor', { bg = '#000000', blend = 100 })
   end
 end
 
@@ -269,7 +297,12 @@ function Sidebar:reset_cursor_style()
   end
   -- vim.opt doesn't seem to provide a way to remove last item, like a pop()
   -- vim.o.guicursor = vim.o.guicursor:gsub(",n.-:.-$", "")
-  vim.o.guicursor = self.original_cursor
+  if not self.original_cursor_highlight then
+    vim.notify('No saved Cursor highlight to restore', vim.log.levels.WARN)
+    return
+  end
+
+  vim.api.nvim_set_hl(0, 'Cursor', self.original_cursor_highlight)
 end
 
 ---Set the cursor to current.line_in_outline and column to a convenient place
@@ -333,9 +366,7 @@ function Sidebar:refresh_handler(response)
 end
 
 ---@param items outline.Symbol[]
-function Sidebar:_merge_items(items)
-  parser.merge_items_rec({ children = items }, { children = self.items })
-end
+function Sidebar:_merge_items(items) parser.merge_items_rec({ children = items }, { children = self.items }) end
 
 ---Re-request symbols from provider
 function Sidebar:__refresh()
@@ -408,12 +439,7 @@ function Sidebar:__goto_location(change_focus)
     vim.fn.win_execute(self.code.win, 'normal! zz')
   end
 
-  utils.flash_highlight(
-    self.code.win,
-    node.line + 1,
-    cfg.o.outline_window.jump_highlight_duration,
-    'OutlineJumpHighlight'
-  )
+  utils.flash_highlight(self.code.win, node.line + 1, cfg.o.outline_window.jump_highlight_duration, 'OutlineJumpHighlight')
 
   if change_focus then
     vim.fn.win_gotoid(self.code.win)
@@ -541,14 +567,7 @@ function Sidebar:_set_all_folded(folded, nodes)
   self:_update_lines(true, current)
 end
 
-function Sidebar:has_code_win()
-  return self.code.win
-    and self.code.buf
-    and self.code.win ~= 0
-    and self.code.buf ~= 0
-    and vim.api.nvim_win_is_valid(self.code.win)
-    and vim.api.nvim_buf_is_valid(self.code.buf)
-end
+function Sidebar:has_code_win() return self.code.win and self.code.buf and self.code.win ~= 0 and self.code.buf ~= 0 and vim.api.nvim_win_is_valid(self.code.win) and vim.api.nvim_buf_is_valid(self.code.buf) end
 
 ---@see outline.follow_cursor
 ---@param opts outline.OutlineOpts?
@@ -604,9 +623,7 @@ function Sidebar:open(opts)
     self.preview.s = self
     self.provider, self.provider_info = providers.find_provider()
     if self.provider then
-      self.provider.request_symbols(function(...)
-        self:initial_handler(...)
-      end, opts, self.provider_info)
+      self.provider.request_symbols(function(...) self:initial_handler(...) end, opts, self.provider_info)
       return
     else
       -- No provider
@@ -668,9 +685,7 @@ end
 
 ---Whether the outline window is currently open.
 ---@return boolean is_open
-function Sidebar:is_open()
-  return self.view:is_open()
-end
+function Sidebar:is_open() return self.view:is_open() end
 
 function Sidebar:has_focus()
   local winid = vim.fn.win_getid()
@@ -789,10 +804,7 @@ function Sidebar:build_outline(find_node)
     table.insert(self.flats, node)
 
     node.hovered = false
-    if
-      node.line == hovered_line
-      or (hovered_line >= node.range_start and hovered_line <= node.range_end)
-    then
+    if node.line == hovered_line or (hovered_line >= node.range_start and hovered_line <= node.range_end) then
       -- Not setting for children, but it works because when unfold is called
       -- this function is called again anyway.
       node.hovered = true
